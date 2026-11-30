@@ -80,48 +80,33 @@ pub fn get_gpg_keys() -> Vec<GpgKey> {
     keys
 }
 
+/// git accepts a short id, a long id or a fingerprint (optionally with "0x"/"!").
+pub fn same_gpg_key(a: &str, b: &str) -> bool {
+    let norm = |k: &str| {
+        let k = k.trim().trim_end_matches('!').to_uppercase();
+        k.strip_prefix("0X").map(str::to_string).unwrap_or(k)
+    };
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && !b.is_empty() && (a.ends_with(&b) || b.ends_with(&a))
+}
+
 #[tauri::command]
 pub async fn get_git_settings(state: State<'_, Mutex<AppState>>) -> Result<GitSettings, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo_ref = app_state.repo.as_ref();
-
-    let mut current_name = String::new();
-    let mut current_email = String::new();
-    let mut current_signing_key = String::new();
+    let repo = current_repo(&state).ok();
+    let repo_ref = repo.as_ref();
+    // Without an open repository the global configuration applies.
+    let cfg = match repo_ref {
+        Some(r) => r.config(),
+        None => git2::Config::open_default(),
+    };
+    let (mut current_name, mut current_email, mut current_signing_key) =
+        (String::new(), String::new(), String::new());
     let mut gpg_sign_enabled = false;
-
-    if let Some(repo) = repo_ref {
-        if let Ok(cfg) = repo.config() {
-            current_name = cfg.get_string("user.name").unwrap_or_default();
-            current_email = cfg.get_string("user.email").unwrap_or_default();
-            current_signing_key = cfg.get_string("user.signingkey").unwrap_or_default();
-            gpg_sign_enabled = cfg.get_bool("commit.gpgsign").unwrap_or(false);
-        }
-    }
-
-    if current_name.is_empty() {
-        if let Ok(out) = Command::new("git")
-            .args(&["config", "--global", "user.name"])
-            .output()
-        {
-            current_name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        }
-    }
-    if current_email.is_empty() {
-        if let Ok(out) = Command::new("git")
-            .args(&["config", "--global", "user.email"])
-            .output()
-        {
-            current_email = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        }
-    }
-    if current_signing_key.is_empty() {
-        if let Ok(out) = Command::new("git")
-            .args(&["config", "--global", "user.signingkey"])
-            .output()
-        {
-            current_signing_key = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        }
+    if let Ok(cfg) = cfg.and_then(|mut c| c.snapshot()) {
+        current_name = cfg.get_string("user.name").unwrap_or_default();
+        current_email = cfg.get_string("user.email").unwrap_or_default();
+        current_signing_key = cfg.get_string("user.signingkey").unwrap_or_default();
+        gpg_sign_enabled = cfg.get_bool("commit.gpgsign").unwrap_or(false);
     }
 
     let mut identities = Vec::new();
@@ -156,9 +141,7 @@ pub async fn get_git_settings(state: State<'_, Mutex<AppState>>) -> Result<GitSe
 
     let mut gpg_keys = get_gpg_keys();
     for key in &mut gpg_keys {
-        if !current_signing_key.is_empty() && key.key_id.contains(&current_signing_key) {
-            key.is_default = true;
-        }
+        key.is_default = same_gpg_key(&key.key_id, &current_signing_key);
     }
 
     Ok(GitSettings {
@@ -179,30 +162,62 @@ pub async fn save_git_settings(
     signing_key: String,
     gpg_sign: bool,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = current_repo(&state).ok();
+    let cfg = match &repo {
+        Some(r) => r.config(),
+        None => git2::Config::open_default(),
+    }
+    .and_then(|mut c| c.snapshot())
+    .map_err(|e| e.to_string())?;
 
-    let name = name.trim();
-    let email = email.trim();
-    let signing_key = signing_key.trim();
+    let scope = if repo.is_some() {
+        "--local"
+    } else {
+        "--global"
+    };
+    let git_config = |args: &[&str]| -> Result<(), String> {
+        let mut full = vec!["config", scope];
+        full.extend(args);
+        let mut command = git_command();
+        if let Some(r) = &repo {
+            command
+                .arg("-C")
+                .arg(r.workdir().unwrap_or_else(|| r.path()));
+        }
+        let out = command
+            .args(&full)
+            .output()
+            .map_err(|e| format!("git could not be executed: {}", e))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    };
 
-    if !name.is_empty() {
-        run_git(repo, &["config", "user.name", name])?;
+    // Only write what changed; copying untouched global values into the
+    // repository would hide later changes of the global configuration.
+    for (key, value) in [
+        ("user.name", name.trim()),
+        ("user.email", email.trim()),
+        ("user.signingkey", signing_key.trim()),
+    ] {
+        let current = cfg.get_string(key).unwrap_or_default();
+        if value == current {
+            continue;
+        }
+        if !value.is_empty() {
+            git_config(&[key, value])?;
+        } else if key == "user.signingkey" && git_config(&["--unset-all", key]).is_err() {
+            return Err(
+                "The signing key comes from the global git configuration; clear it there."
+                    .to_string(),
+            );
+        }
     }
-    if !email.is_empty() {
-        run_git(repo, &["config", "user.email", email])?;
+    if cfg.get_bool("commit.gpgsign").unwrap_or(false) != gpg_sign {
+        git_config(&["commit.gpgsign", if gpg_sign { "true" } else { "false" }])?;
     }
-    if !signing_key.is_empty() {
-        run_git(repo, &["config", "user.signingkey", signing_key])?;
-    }
-    run_git(
-        repo,
-        &[
-            "config",
-            "commit.gpgsign",
-            if gpg_sign { "true" } else { "false" },
-        ],
-    )?;
 
     Ok("Settings saved successfully".to_string())
 }
@@ -241,11 +256,10 @@ pub async fn send_patch_email(state: State<'_, Mutex<AppState>>) -> Result<Strin
     }
 
     let patch_content = {
-        let app_state = state.lock().map_err(|e| e.to_string())?;
-        let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+        let repo = &current_repo(&state)?;
         let workdir = repo_workdir(repo)?;
 
-        let output = Command::new("git")
+        let output = git_command()
             .args(&["format-patch", "-1", "HEAD", "--stdout"])
             .current_dir(workdir)
             .env("GIT_TERMINAL_PROMPT", "0")

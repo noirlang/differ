@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::{self, Read, Write},
     net::TcpStream,
     path::Path,
@@ -37,6 +37,7 @@ mod sync;
 mod system;
 #[cfg(test)]
 mod tests;
+mod ui_state;
 mod update;
 
 use ai::*;
@@ -54,6 +55,7 @@ use secrets::*;
 use settings::*;
 use sync::*;
 use system::*;
+use ui_state::*;
 use update::*;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -62,10 +64,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .manage(Mutex::new(AppState {
-            repo: None,
-            repo_path: None,
-        }))
+        .manage(Mutex::new(AppState::default()))
         .invoke_handler(tauri::generate_handler![
             open_repo,
             is_git_repository,
@@ -73,6 +72,7 @@ pub fn run() {
             get_commits,
             get_branches,
             get_commit_diff,
+            get_worktree_diff,
             get_file_tree,
             get_file_content,
             get_worktree_status,
@@ -87,6 +87,9 @@ pub fn run() {
             abort_in_progress,
             get_conflict_diff,
             get_repo_fingerprint,
+            get_history_stats,
+            load_ui_state,
+            save_ui_state,
             get_unmerged_commits,
             cherry_pick_commit,
             get_system_info,

@@ -4,6 +4,8 @@ use crate::*;
 
 pub fn run_gh(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
     let mut cmd = Command::new("gh");
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
@@ -22,8 +24,8 @@ pub fn run_gh(args: &[&str], cwd: Option<&Path>) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn check_gh_auth(state: State<'_, Mutex<AppState>>) -> Result<GhAuthStatus, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
 
     let status_out = run_gh(&["auth", "status", "--hostname", "github.com"], cwd);
     match status_out {
@@ -71,8 +73,8 @@ pub async fn get_github_issues(
     filter: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<GithubIssue>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let limit_str = limit.unwrap_or(30).to_string();
     let filter_str = filter.as_deref().unwrap_or("all");
 
@@ -109,8 +111,13 @@ pub async fn get_github_issues(
                         .collect()
                 })
                 .unwrap_or_default(),
-            comments: v["comments"].as_u64().unwrap_or(0),
-            body: v["body"].as_str().unwrap_or("").chars().take(300).collect(),
+            // `gh issue list` returns the comments themselves, not a count.
+            comments: v["comments"]
+                .as_array()
+                .map(|c| c.len() as u64)
+                .or_else(|| v["comments"].as_u64())
+                .unwrap_or(0),
+            body: v["body"].as_str().unwrap_or("").to_string(),
         })
         .collect();
     Ok(issues)
@@ -122,8 +129,8 @@ pub async fn get_github_prs(
     filter: Option<String>,
     limit: Option<u32>,
 ) -> Result<Vec<GithubPr>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let limit_str = limit.unwrap_or(30).to_string();
     let filter_str = filter.as_deref().unwrap_or("open");
 
@@ -161,7 +168,7 @@ pub async fn get_github_prs(
             reviews: v["reviews"].as_array().map(|r| r.len() as u64).unwrap_or(0),
             is_draft: v["isDraft"].as_bool().unwrap_or(false),
             mergeable: v["mergeable"].as_str().unwrap_or("").to_string(),
-            body: v["body"].as_str().unwrap_or("").chars().take(300).collect(),
+            body: v["body"].as_str().unwrap_or("").to_string(),
         })
         .collect();
     Ok(prs)
@@ -173,8 +180,8 @@ pub async fn get_github_actions(
     limit: Option<u32>,
     branch: Option<String>,
 ) -> Result<Vec<GithubAction>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let limit_str = limit.unwrap_or(20).to_string();
 
     let mut gh_args = vec![
@@ -222,8 +229,8 @@ pub async fn get_pr_diff(
     state: State<'_, Mutex<AppState>>,
     pr_number: u64,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let num_str = pr_number.to_string();
     run_gh(&["pr", "diff", &num_str], cwd)
 }
@@ -233,8 +240,8 @@ pub async fn get_pr_commits(
     state: State<'_, Mutex<AppState>>,
     pr_number: u64,
 ) -> Result<Vec<GithubPrCommit>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let num_str = pr_number.to_string();
     let out = run_gh(&["pr", "view", &num_str, "--json", "commits"], cwd)?;
 
@@ -281,8 +288,8 @@ pub async fn merge_github_pr(
     pr_number: u64,
     merge_method: Option<String>,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let num_str = pr_number.to_string();
     let method = merge_method.unwrap_or_else(|| "merge".to_string());
 
@@ -317,11 +324,10 @@ pub async fn get_pr_create_context(
     state: State<'_, Mutex<AppState>>,
 ) -> Result<PrCreateContext, String> {
     let (repo_path, current_branch) = {
-        let app_state = state.lock().map_err(|e| e.to_string())?;
-        let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+        let repo = current_repo(&state)?;
         (
-            app_state.repo_path.clone(),
-            current_branch_name(repo).unwrap_or_default(),
+            current_repo_path(&state)?,
+            current_branch_name(&repo).unwrap_or_default(),
         )
     };
     let cwd = repo_path.as_deref().map(Path::new);
@@ -382,10 +388,7 @@ pub async fn create_github_pr(
     if base == head {
         return Err("Base and head branches must be different".to_string());
     }
-    let repo_path = {
-        let app_state = state.lock().map_err(|e| e.to_string())?;
-        app_state.repo_path.clone()
-    };
+    let repo_path = current_repo_path(&state)?;
     let cwd = repo_path.as_deref().map(Path::new);
 
     let mut args = vec![
@@ -403,8 +406,19 @@ pub async fn get_action_log(
     state: State<'_, Mutex<AppState>>,
     run_id: u64,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
     let id_str = run_id.to_string();
-    run_gh(&["run", "view", &id_str, "--log"], cwd)
+    let log = run_gh(&["run", "view", &id_str, "--log"], cwd)?;
+
+    // Logs can be tens of megabytes; the end is the interesting part.
+    const MAX_LOG: usize = 300_000;
+    if log.len() <= MAX_LOG {
+        return Ok(log);
+    }
+    let mut start = log.len() - MAX_LOG;
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    Ok(format!("… (günlüğün sonu gösteriliyor)\n{}", &log[start..]))
 }

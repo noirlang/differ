@@ -21,10 +21,13 @@ pub fn parse_github_remote(remote_url: &str) -> Option<(String, String)> {
     Some((owner, repo))
 }
 
+/// The checked-out branch; `None` when HEAD is detached. Also answers for a
+/// repository without commits.
 pub fn current_branch_name(repo: &Repository) -> Option<String> {
-    repo.head()
-        .ok()
-        .and_then(|head| head.shorthand().map(str::to_string))
+    let head = repo.find_reference("HEAD").ok()?;
+    head.symbolic_target()?
+        .strip_prefix("refs/heads/")
+        .map(str::to_string)
 }
 
 pub fn origin_url(repo: &Repository) -> Option<String> {
@@ -80,162 +83,160 @@ pub fn origin_url(repo: &Repository) -> Option<String> {
     None
 }
 
+/// Picks the remote to act on: the requested one, otherwise the one the current
+/// branch really belongs to (push config, upstream, a remote that already has
+/// the branch), and only then "origin".
 pub fn resolve_target_remote(repo: &Repository, target: Option<&str>) -> Option<String> {
-    if let Some(t) = target {
-        let trimmed = t.trim();
-        if !trimmed.is_empty() && repo.find_remote(trimmed).is_ok() {
-            return Some(trimmed.to_string());
+    let exists = |name: &str| !name.is_empty() && repo.find_remote(name).is_ok();
+
+    if let Some(t) = target.map(str::trim) {
+        if exists(t) {
+            return Some(t.to_string());
         }
     }
-    if repo.find_remote("origin").is_ok() {
+
+    let remotes: Vec<String> = repo
+        .remotes()
+        .map(|r| r.iter().flatten().map(str::to_string).collect())
+        .unwrap_or_default();
+
+    if let Some(branch) = current_branch_name(repo) {
+        if let Ok(cfg) = repo.config().and_then(|mut c| c.snapshot()) {
+            for key in [
+                format!("branch.{branch}.pushRemote"),
+                "remote.pushDefault".to_string(),
+                format!("branch.{branch}.remote"),
+            ] {
+                if let Ok(name) = cfg.get_string(&key) {
+                    if exists(&name) {
+                        return Some(name);
+                    }
+                }
+            }
+        }
+        let has_branch = |r: &&String| {
+            repo.find_reference(&format!("refs/remotes/{r}/{branch}"))
+                .is_ok()
+        };
+        let mut holders = remotes.iter().filter(has_branch);
+        if let Some(first) = holders.next() {
+            let origin_too = first == "origin" || holders.any(|r| r == "origin");
+            return Some(if origin_too {
+                "origin".to_string()
+            } else {
+                first.clone()
+            });
+        }
+    }
+
+    if exists("origin") {
         return Some("origin".to_string());
     }
-    if let Ok(remotes) = repo.remotes() {
-        if let Some(first) = remotes.get(0) {
-            return Some(first.to_string());
-        }
-    }
-    None
+    remotes.into_iter().next()
 }
 
-pub fn unpushed_oids(
-    repo: &Repository,
-    branch_name: Option<&str>,
-    target_remote: Option<&str>,
-) -> HashSet<Oid> {
-    let Some(r_name) = resolve_target_remote(repo, target_remote) else {
-        return HashSet::new();
+/// Whether any branch of `remote` (or of any remote) was ever fetched or pushed.
+pub fn has_tracking_refs(repo: &Repository, remote: Option<&str>) -> bool {
+    let glob = match remote {
+        Some(r) => format!("refs/remotes/{r}/*"),
+        None => "refs/remotes/*".to_string(),
     };
+    repo.references_glob(&glob)
+        .map(|mut refs| refs.next().is_some())
+        .unwrap_or(false)
+}
 
-    let target_branch = branch_name
-        .filter(|s| !s.trim().is_empty())
-        .map(str::to_string)
-        .or_else(|| current_branch_name(repo));
+/// Full ref name of a local branch, remote branch or tag.
+pub fn full_ref_name(repo: &Repository, name: &str) -> Option<String> {
+    ["refs/heads/", "refs/remotes/", "refs/tags/"]
+        .iter()
+        .map(|prefix| format!("{prefix}{name}"))
+        .find(|full| repo.find_reference(full).is_ok())
+}
 
-    if let Some(ref b) = target_branch {
-        if b == "detached" || b.starts_with("refs/remotes/") {
-            return HashSet::new();
-        }
-        if repo.find_branch(b, BranchType::Remote).is_ok()
-            && repo.find_branch(b, BranchType::Local).is_err()
-        {
-            return HashSet::new();
-        }
+/// rev-list arguments for "what the history view shows". The stash and other
+/// internal refs are left out.
+pub fn history_tips(repo: &Repository, branch: Option<&str>) -> Result<Vec<String>, String> {
+    if let Some(name) = branch.map(str::trim).filter(|b| !b.is_empty()) {
+        return full_ref_name(repo, name)
+            .map(|full| vec![full])
+            .ok_or_else(|| format!("Branch not found: {name}"));
+    }
+    let mut tips: Vec<String> = ["--branches", "--remotes", "--tags"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if repo.head().is_ok() {
+        tips.insert(0, "HEAD".to_string());
+    }
+    Ok(tips)
+}
 
-        // Try git CLI first:
-        // 1. Upstream rev-list
-        if let Ok(revs) = run_git(repo, &["rev-list", &format!("{}@{{u}}..{}", b, b)]) {
-            let mut set = HashSet::new();
-            for line in revs.lines() {
-                let line = line.trim();
-                if let Ok(oid) = Oid::from_str(line) {
-                    set.insert(oid);
-                }
+fn parse_oids(out: &str) -> impl Iterator<Item = Oid> + '_ {
+    out.lines().filter_map(|l| Oid::from_str(l.trim()).ok())
+}
+
+pub fn rev_list(repo: &Repository, args: &[String]) -> Result<Vec<Oid>, String> {
+    let mut full = vec!["rev-list"];
+    full.extend(args.iter().map(String::as_str));
+    run_git(repo, &full).map(|out| parse_oids(&out).collect())
+}
+
+/// Commits that exist on local branches only, i.e. that no remote has.
+///
+/// This deliberately looks at every remote: a commit pushed to a fork is not
+/// local just because another remote is selected. With nothing fetched at all
+/// there is no information, so nothing is flagged.
+pub fn local_only_oids(repo: &Repository, branch: Option<&str>) -> HashSet<Oid> {
+    const MAX_LOCAL_ONLY: &str = "--max-count=20000";
+    if !has_tracking_refs(repo, None) {
+        return HashSet::new();
+    }
+    let mut args = vec![MAX_LOCAL_ONLY.to_string()];
+    match branch.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(name) => match full_ref_name(repo, name) {
+            Some(full) if full.starts_with("refs/heads/") => args.push(full),
+            _ => return HashSet::new(),
+        },
+        None => {
+            args.push("--branches".to_string());
+            if repo.head().is_ok() {
+                args.push("HEAD".to_string());
             }
-            return set;
         }
+    }
+    args.extend(["--not".to_string(), "--remotes".to_string()]);
+    rev_list(repo, &args)
+        .map(|oids| oids.into_iter().collect())
+        .unwrap_or_default()
+}
 
-        // 2. Direct remote tracking ref rev-list
-        let remote_ref = format!("refs/remotes/{}/{}", r_name, b);
-        if let Ok(revs) = run_git(repo, &["rev-list", &format!("{}..{}", remote_ref, b)]) {
-            let mut set = HashSet::new();
-            for line in revs.lines() {
-                let line = line.trim();
-                if let Ok(oid) = Oid::from_str(line) {
-                    set.insert(oid);
-                }
-            }
-            return set;
-        }
-
-        // 3. Commits on b not reachable from any ref on this remote
-        let not_remote = format!("--remotes={}", r_name);
-        if let Ok(revs) = run_git(repo, &["rev-list", b, "--not", &not_remote]) {
-            let mut set = HashSet::new();
-            for line in revs.lines() {
-                let line = line.trim();
-                if let Ok(oid) = Oid::from_str(line) {
-                    set.insert(oid);
-                }
-            }
-            return set;
-        }
+/// How many commits of the local `branch` a push to `remote` would send.
+/// `None` when it cannot be known because nothing was fetched from `remote`.
+pub fn unpushed_count(repo: &Repository, branch: &str, remote: &str) -> Option<usize> {
+    let local = format!("refs/heads/{branch}");
+    if repo.find_reference(&local).is_err() {
+        return Some(0);
+    }
+    let tracking = format!("refs/remotes/{remote}/{branch}");
+    let args = if repo.find_reference(&tracking).is_ok() {
+        vec!["rev-list", "--count", &local, "--not", &tracking]
+            .into_iter()
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    } else if has_tracking_refs(repo, Some(remote)) {
+        vec![
+            "rev-list".to_string(),
+            "--count".to_string(),
+            local,
+            "--not".to_string(),
+            format!("--remotes={remote}"),
+        ]
     } else {
-        // No branch specified: all unpushed local commits
-        let not_remote = format!("--remotes={}", r_name);
-        if let Ok(revs) = run_git(repo, &["rev-list", "--branches", "--not", &not_remote]) {
-            let mut set = HashSet::new();
-            for line in revs.lines() {
-                let line = line.trim();
-                if let Ok(oid) = Oid::from_str(line) {
-                    set.insert(oid);
-                }
-            }
-            return set;
-        }
-    }
-
-    // Libgit2 fallback:
-    let Ok(mut revwalk) = repo.revwalk() else {
-        return HashSet::new();
+        return None;
     };
-    let _ = revwalk.set_sorting(Sort::TIME | Sort::TOPOLOGICAL);
-
-    if let Some(ref b) = target_branch {
-        if let Ok(local_branch) = repo.find_branch(b, BranchType::Local) {
-            if let Some(head_oid) = local_branch.get().target() {
-                if revwalk.push(head_oid).is_err() {
-                    return HashSet::new();
-                }
-            } else {
-                return HashSet::new();
-            }
-        } else if let Ok(r) = repo.revparse_single(b) {
-            if revwalk.push(r.id()).is_err() {
-                return HashSet::new();
-            }
-        } else {
-            return HashSet::new();
-        }
-    } else if let Ok(branches) = repo.branches(Some(BranchType::Local)) {
-        for (branch, _) in branches.flatten() {
-            if let Some(target) = branch.get().target() {
-                let _ = revwalk.push(target);
-            }
-        }
-    }
-
-    let glob_pattern = format!("refs/remotes/{}/*", r_name);
-    if let Ok(references) = repo.references_glob(&glob_pattern) {
-        for r in references.flatten() {
-            if let Some(target) = r
-                .peel_to_commit()
-                .map(|c| c.id())
-                .ok()
-                .or_else(|| r.target())
-            {
-                let _ = revwalk.hide(target);
-            }
-        }
-    }
-
-    if let Some(ref b) = target_branch {
-        if let Ok(local_branch) = repo.find_branch(b, BranchType::Local) {
-            if let Ok(upstream) = local_branch.upstream() {
-                if let Some(target) = upstream
-                    .get()
-                    .peel_to_commit()
-                    .map(|c| c.id())
-                    .ok()
-                    .or_else(|| upstream.get().target())
-                {
-                    let _ = revwalk.hide(target);
-                }
-            }
-        }
-    }
-
-    revwalk.filter_map(Result::ok).collect()
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    run_git(repo, &refs).ok()?.trim().parse().ok()
 }
 
 pub fn repo_workdir(repo: &Repository) -> Result<&Path, String> {
@@ -276,9 +277,20 @@ pub fn git_command() -> Command {
 }
 
 pub fn run_git(repo: &Repository, args: &[&str]) -> Result<String, String> {
-    let output = git_command()
+    run_git_with_stdin(repo, args, None)
+}
+
+/// Runs git with `input` on stdin (used for path lists, which would otherwise
+/// hit the command line length limit).
+pub fn run_git_with_stdin(
+    repo: &Repository,
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<String, String> {
+    let mut command = git_command();
+    command
         .arg("-C")
-        .arg(repo_workdir(repo)?)
+        .arg(repo.workdir().unwrap_or_else(|| repo.path()))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
@@ -289,17 +301,34 @@ pub fn run_git(repo: &Repository, args: &[&str]) -> Result<String, String> {
         .env("LANGUAGE", "C")
         // Never block waiting for an editor (merge commits, cherry-pick --continue).
         .env("GIT_EDITOR", "true")
-        .output()
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::NotFound {
-                git_not_found_message()
-            } else {
-                format!("git could not be executed: {}", e)
-            }
-        })?;
+        .stdin(if input.is_some() {
+            std::process::Stdio::piped()
+        } else {
+            std::process::Stdio::null()
+        })
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let exec_error = |e: io::Error| {
+        if e.kind() == io::ErrorKind::NotFound {
+            git_not_found_message()
+        } else {
+            format!("git could not be executed: {}", e)
+        }
+    };
+    let mut child = command.spawn().map_err(exec_error)?;
+    if let (Some(data), Some(mut stdin)) = (input, child.stdin.take()) {
+        // git may exit early on bad arguments; its own error is reported below.
+        let _ = stdin.write_all(data);
+    }
+    let output = child.wait_with_output().map_err(exec_error)?;
 
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        // Leading spaces matter (`git status --porcelain`).
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .trim_start_matches(['\n', '\r'])
+            .trim_end()
+            .to_string())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -352,27 +381,13 @@ pub fn delta_path(delta: DiffDelta<'_>) -> Option<String> {
 }
 
 pub fn get_repo_info_from_repository(repo: &Repository, path: &str) -> Result<RepoInfo, String> {
-    let branch_count = repo.branches(None).map(|b| b.count()).unwrap_or(0);
-
-    let commit_count = repo
-        .revwalk()
-        .map(|mut r| {
-            r.push_head().ok();
-            r.count()
-        })
-        .unwrap_or(0);
-
-    let current_branch = repo
-        .head()
-        .ok()
-        .and_then(|head| head.shorthand().map(str::to_string))
-        .or_else(|| {
-            repo.config()
-                .ok()
-                .and_then(|cfg| cfg.get_string("init.defaultBranch").ok())
-                .or(Some("main".to_string()))
-        })
-        .unwrap_or_else(|| "main".to_string());
+    let current_branch = current_branch_name(repo).unwrap_or_else(|| {
+        repo.head()
+            .ok()
+            .and_then(|head| head.target())
+            .map(|oid| format!("{} (detached)", &oid.to_string()[..7]))
+            .unwrap_or_else(|| "HEAD".to_string())
+    });
 
     let workdir = repo
         .workdir()
@@ -395,7 +410,5 @@ pub fn get_repo_info_from_repository(repo: &Repository, path: &str) -> Result<Re
         current_branch,
         github_owner,
         github_repo,
-        branch_count,
-        commit_count,
     })
 }

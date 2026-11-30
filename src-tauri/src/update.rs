@@ -41,8 +41,8 @@ pub fn is_version_newer(latest: &str, current: &str) -> bool {
 
 #[tauri::command]
 pub async fn check_app_update(state: State<'_, Mutex<AppState>>) -> Result<AppUpdateInfo, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let cwd = app_state.repo_path.as_deref().map(Path::new);
+    let repo_path = current_repo_path(&state)?;
+    let cwd = repo_path.as_deref().map(Path::new);
 
     // 1. Try gh release view --repo noirlang/differ
     let gh_res = run_gh(
