@@ -316,7 +316,15 @@ export const HistoryPane = memo(function HistoryPane({
   }, [compareTarget, currentBranch, compareTips]);
 
   const headId = useMemo(() => branches.find((b) => b.is_head)?.commit_id, [branches]);
-  const nodes = useMemo(() => buildCommitGraph(commits, headId), [commits, headId]);
+  // Search results are not connected: lanes to parents outside the result would pile up.
+  const searching = searchQuery.trim() !== '';
+  const nodes = useMemo(() => {
+    if (!searching) return buildCommitGraph(commits, headId);
+    const shown = new Set(commits.map((c) => c.id));
+    return buildCommitGraph(
+      commits.map((c) => ({ ...c, parent_ids: c.parent_ids.filter((id) => shown.has(id)) })),
+    );
+  }, [commits, headId, searching]);
 
   const refsByCommit = useMemo(() => {
     const map = new Map<string, BranchInfo[]>();
