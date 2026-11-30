@@ -6,7 +6,7 @@ $projectRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $projectRoot
 
 npm ci
-Get-ChildItem src\js\*.js | ForEach-Object { node --check $_.FullName }
+npm run build:web
 
 cargo test --locked
 

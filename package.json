@@ -1,7 +1,7 @@
 {
   "name": "differ",
   "private": true,
-  "version": "0.0.9",
+  "version": "0.0.10",
   "author": "noirLang",
   "license": "GPL-3.0-or-later",
   "type": "module",
@@ -12,9 +12,29 @@
     "build": "tauri build",
     "build:windows": "tauri build --bundles msi",
     "build:linux:appimage": "scripts/build-appimage-ubuntu.sh",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "dev:web": "vite --port 1420 --strictPort",
+    "build:web": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
-    "@tauri-apps/cli": "^2"
+    "@tauri-apps/cli": "^2",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  },
+  "dependencies": {
+    "@fontsource-variable/bricolage-grotesque": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "@noirlang/components": "^0.1.1",
+    "@tauri-apps/api": "~2.11.0",
+    "@tauri-apps/plugin-dialog": "~2.7.0",
+    "@tauri-apps/plugin-opener": "~2.5.0",
+    "highlight.js": "^11.12.0",
+    "lucide-react": "^1.83.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

@@ -10,6 +10,7 @@ lerna-debug.log*
 node_modules
 website/
 dist
+dist-web
 dist-ssr
 *.local
 
