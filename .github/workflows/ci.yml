@@ -52,8 +52,8 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Check JavaScript syntax
-        run: for f in src/js/*.js; do node --check "$f"; done
+      - name: Check TypeScript and build frontend
+        run: npm run build:web
 
       - name: Check Rust backend
         run: cargo check --manifest-path src-tauri/Cargo.toml --locked

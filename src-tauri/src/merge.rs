@@ -8,8 +8,7 @@ pub async fn merge_branches(
     source: String,
     target: String,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     run_git(repo, &["checkout", &target])?;
     run_git(repo, &["merge", &source])
@@ -17,14 +16,14 @@ pub async fn merge_branches(
 
 #[tauri::command]
 pub async fn get_merge_conflicts(state: State<'_, Mutex<AppState>>) -> Result<Vec<String>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
-    let out = run_git(repo, &["diff", "--name-only", "--diff-filter=U"])?;
+    // -z: without it git quotes non-ASCII file names.
+    let out = run_git(repo, &["diff", "--name-only", "--diff-filter=U", "-z"])?;
     Ok(out
-        .lines()
-        .map(|l| l.trim().to_string())
+        .split('\0')
         .filter(|l| !l.is_empty())
+        .map(str::to_string)
         .collect())
 }
 
@@ -33,8 +32,7 @@ pub async fn resolve_conflicts(
     state: State<'_, Mutex<AppState>>,
     side: String,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     let side = side.trim().to_lowercase();
     if side != "ours" && side != "theirs" {
@@ -52,13 +50,21 @@ pub async fn resolve_conflicts(
     }
 
     let flag = if side == "ours" { "--ours" } else { "--theirs" };
-    let mut checkout_args: Vec<String> =
-        vec!["checkout".to_string(), flag.to_string(), "--".to_string()];
+    let mut checkout_args: Vec<String> = vec![
+        "--literal-pathspecs".to_string(),
+        "checkout".to_string(),
+        flag.to_string(),
+        "--".to_string(),
+    ];
     checkout_args.extend(files.clone());
     let checkout_refs: Vec<&str> = checkout_args.iter().map(|s| s.as_str()).collect();
     run_git(repo, &checkout_refs)?;
 
-    let mut add_args: Vec<String> = vec!["add".to_string(), "--".to_string()];
+    let mut add_args: Vec<String> = vec![
+        "--literal-pathspecs".to_string(),
+        "add".to_string(),
+        "--".to_string(),
+    ];
     add_args.extend(files.clone());
     let add_refs: Vec<&str> = add_args.iter().map(|s| s.as_str()).collect();
     run_git(repo, &add_refs)?;
@@ -95,8 +101,7 @@ pub async fn get_conflict_diff(
     state: State<'_, Mutex<AppState>>,
     file_path: String,
 ) -> Result<DiffFile, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     build_conflict_diff(repo, file_path.trim())
 }
@@ -197,8 +202,7 @@ pub fn build_conflict_diff(repo: &Repository, path: &str) -> Result<DiffFile, St
 
 #[tauri::command]
 pub async fn abort_in_progress(state: State<'_, Mutex<AppState>>) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     let git_dir = repo.path();
     if git_dir.join("MERGE_HEAD").exists() {
@@ -221,8 +225,7 @@ pub async fn get_unmerged_commits(
     target_branch: String,
     source_branch: Option<String>,
 ) -> Result<Vec<CommitInfo>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     let target_name = target_branch.trim();
     if target_name.is_empty() {
@@ -261,11 +264,26 @@ pub async fn get_unmerged_commits(
     // `git cherry` compares patches, not just hashes: commits whose patch
     // already exists upstream are marked `-` and only `+` commits are truly
     // unmerged. This way an already cherry-picked commit stops showing up.
-    let mut unmerged_ids: Vec<Oid> = Vec::new();
-    match run_git(
+    // Patch comparison is slow for far diverged branches; those use reachability.
+    let (target_str, source_str) = (target_oid.to_string(), source_oid.to_string());
+    let diverged = run_git(
         repo,
-        &["cherry", &target_oid.to_string(), &source_oid.to_string()],
-    ) {
+        &[
+            "rev-list",
+            "--count",
+            &format!("{target_str}...{source_str}"),
+        ],
+    )
+    .ok()
+    .and_then(|n| n.parse::<usize>().ok())
+    .unwrap_or(0);
+    let cherry = if diverged > 1000 {
+        Err(String::new())
+    } else {
+        run_git(repo, &["cherry", &target_str, &source_str])
+    };
+    let mut unmerged_ids: Vec<Oid> = Vec::new();
+    match cherry {
         Ok(out) => {
             for line in out.lines() {
                 if unmerged_ids.len() >= 200 {
@@ -279,7 +297,7 @@ pub async fn get_unmerged_commits(
             }
         }
         Err(_) => {
-            // No merge base (unrelated histories): fall back to reachability.
+            // Unrelated or far diverged histories: fall back to reachability.
             if let Ok(mut revwalk) = repo.revwalk() {
                 let _ = revwalk.set_sorting(Sort::TIME | Sort::TOPOLOGICAL);
                 if revwalk.push(source_oid).is_ok() {
@@ -292,26 +310,12 @@ pub async fn get_unmerged_commits(
         }
     }
 
-    let unpushed = unpushed_oids(repo, None, None);
     let mut commits = Vec::new();
 
     for oid in unmerged_ids {
-        let Ok(commit) = repo.find_commit(oid) else {
-            continue;
-        };
-
-        let short_id = &commit.id().to_string()[..7];
-
-        commits.push(CommitInfo {
-            id: commit.id().to_string(),
-            short_id: short_id.to_string(),
-            message: commit.message().unwrap_or("").trim().to_string(),
-            author_name: commit.author().name().unwrap_or("Unknown").to_string(),
-            author_email: commit.author().email().unwrap_or("").to_string(),
-            timestamp: commit.time().seconds(),
-            parent_ids: commit.parent_ids().map(|id| id.to_string()).collect(),
-            is_unpushed: unpushed.contains(&commit.id()),
-        });
+        if let Ok(info) = commit_info(repo, oid, &HashSet::new()) {
+            commits.push(info);
+        }
     }
 
     // Newest first, independent of `git cherry` output order.
@@ -326,8 +330,7 @@ pub async fn cherry_pick_commit(
     commit_id: String,
     target_branch: Option<String>,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     let id_trimmed = commit_id.trim();
     if id_trimmed.is_empty() {

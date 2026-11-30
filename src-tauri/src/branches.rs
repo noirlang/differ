@@ -31,8 +31,7 @@ pub async fn create_branch(
     start_point: Option<String>,
     checkout: bool,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
     let name = name.trim();
     validate_branch_name(repo, name)?;
 
@@ -43,9 +42,10 @@ pub async fn create_branch(
         .unwrap_or("HEAD");
 
     if checkout {
-        run_git(repo, &["switch", "-c", name, start])
+        // A new branch must not push to / compare with its start point.
+        run_git(repo, &["switch", "--no-track", "-c", name, start])
     } else {
-        run_git(repo, &["branch", name, start])
+        run_git(repo, &["branch", "--no-track", name, start])
     }
 }
 
@@ -56,8 +56,7 @@ pub async fn checkout_branch(
     name: String,
     is_remote: bool,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
 
     if !is_remote {
         return run_git(repo, &["switch", &name]);
@@ -80,8 +79,7 @@ pub async fn rename_branch(
     old_name: String,
     new_name: String,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
     let new_name = new_name.trim();
     validate_branch_name(repo, new_name)?;
     run_git(repo, &["branch", "-m", &old_name, new_name])
@@ -96,8 +94,7 @@ pub async fn delete_branch(
     name: String,
     force: bool,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
+    let repo = &current_repo(&state)?;
     if current_branch_name(repo).as_deref() == Some(name.as_str()) {
         return Err(
             "The current branch cannot be deleted. Switch to another branch first.".to_string(),

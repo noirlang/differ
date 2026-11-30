@@ -246,11 +246,7 @@ pub async fn open_in_editor(
     editor_id: String,
     state: State<'_, Mutex<AppState>>,
 ) -> Result<String, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo_path = app_state
-        .repo_path
-        .as_ref()
-        .ok_or("Repository is not open")?;
+    let repo_path = current_repo_path(&state)?.ok_or("Repository is not open")?;
 
     let launcher = find_editor_launcher(&editor_id)
         .ok_or_else(|| format!("Editor '{}' was not found on this system", editor_id))?;

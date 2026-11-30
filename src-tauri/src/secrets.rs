@@ -7,7 +7,6 @@
 //! permissions. Secrets never go back to the frontend.
 
 use crate::*;
-use std::collections::HashMap;
 
 const SERVICE: &str = "differ";
 pub const GEMINI_API_KEY: &str = "gemini-api-key";

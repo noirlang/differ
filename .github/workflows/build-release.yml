@@ -80,8 +80,8 @@ jobs:
         run: cargo fmt --all -- --check
         working-directory: src-tauri
 
-      - name: Check UI JavaScript
-        run: for f in src/js/*.js; do node --check "$f"; done
+      - name: Check UI TypeScript and Vite build
+        run: npm run build:web
 
       - name: Run Rust tests
         run: cargo test --locked
@@ -251,6 +251,10 @@ jobs:
           scripts/make-updater-manifest.sh release-assets "$(git log -1 --format=%s)"
           ls -lh release-assets/
 
+      # Lets the bundles be signed offline (minisign signs the BLAKE2b hash).
+      - name: Print checksums
+        run: b2sum release-assets/*
+
       - name: Create release notes
         env:
           RELEASE_TITLE: ${{ needs.metadata.outputs.release_title }}
@@ -270,8 +274,10 @@ jobs:
           - Windows x64 MSI
 
           This is a prerelease generated from a development commit.
-          AppImage and MSI are signed for in-app updates (latest.json).
           EOF
+          if [ -f release-assets/latest.json ]; then
+            echo "AppImage and MSI are signed for in-app updates (latest.json)." >> release-notes.md
+          fi
 
       - name: Create or update commit release
         env:

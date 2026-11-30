@@ -28,7 +28,7 @@ pub enum TextField {
 pub fn build_search_args(
     search: &CommitSearch,
     text_field: TextField,
-    branch: Option<&str>,
+    tips: &[String],
     limit: usize,
 ) -> Vec<String> {
     let mut args: Vec<String> = vec![
@@ -57,10 +57,7 @@ pub fn build_search_args(
         args.push(format!("--until={}", search.until.trim()));
     }
 
-    match branch.map(str::trim).filter(|b| !b.is_empty()) {
-        Some(b) => args.push(b.to_string()),
-        None => args.push("--all".into()),
-    }
+    args.extend_from_slice(tips);
 
     let path = search.path.trim();
     if !path.is_empty() {
@@ -82,10 +79,11 @@ pub fn search_commit_ids(
         fields.push(TextField::Author);
     }
 
+    let tips = history_tips(repo, branch)?;
     let mut seen = HashSet::new();
     let mut found: Vec<(i64, Oid)> = Vec::new();
     for field in fields {
-        let args = build_search_args(search, field, branch, limit);
+        let args = build_search_args(search, field, &tips, limit);
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         for line in run_git(repo, &arg_refs)?.lines() {
             let Ok(oid) = Oid::from_str(line.trim()) else {
@@ -100,6 +98,15 @@ pub fn search_commit_ids(
             }
         }
     }
+    // A pasted commit hash should find the commit without the hash: prefix.
+    let text = search.text.trim();
+    if text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit()) {
+        if let Ok(commit) = repo.revparse_single(text).and_then(|o| o.peel_to_commit()) {
+            if seen.insert(commit.id()) {
+                found.push((commit.time().seconds(), commit.id()));
+            }
+        }
+    }
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.truncate(limit);
     Ok(found.into_iter().map(|(_, oid)| oid).collect())
@@ -110,12 +117,10 @@ pub async fn search_commits(
     state: State<'_, Mutex<AppState>>,
     search: CommitSearch,
     branch: Option<String>,
-    target_remote: Option<String>,
     limit: Option<usize>,
 ) -> Result<Vec<CommitInfo>, String> {
-    let app_state = state.lock().map_err(|e| e.to_string())?;
-    let repo = app_state.repo.as_ref().ok_or("Repository is not open")?;
-    let unpushed = unpushed_oids(repo, branch.as_deref(), target_remote.as_deref());
+    let repo = &current_repo(&state)?;
+    let unpushed = local_only_oids(repo, branch.as_deref());
 
     let hash = search.hash.trim();
     if !hash.is_empty() {

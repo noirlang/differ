@@ -2,6 +2,69 @@
 
 use crate::*;
 
+/// Largest char boundary not after `max` (slicing inside a character panics).
+pub fn char_floor(s: &str, max: usize) -> usize {
+    let mut end = max.min(s.len());
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
+pub fn truncate_diff(diff: &mut String, max: usize, note: &str) {
+    if diff.len() > max {
+        diff.truncate(char_floor(diff, max));
+        diff.push_str(note);
+    }
+}
+
+/// The changes of `paths` (or of the whole worktree) as prompt input. Stops
+/// early: the prompts only use the first few kilobytes.
+pub fn collect_ai_diff(repo: &Repository, paths: Option<&[String]>) -> String {
+    const ENOUGH: usize = 64 * 1024;
+    let paths = paths.unwrap_or_default();
+    if paths.is_empty() {
+        return run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
+    }
+    let mut out = String::new();
+    for path in paths {
+        if out.len() > ENOUGH {
+            break;
+        }
+        let tracked = run_git(repo, &["--literal-pathspecs", "diff", "HEAD", "--", path])
+            .ok()
+            .filter(|d| !d.trim().is_empty())
+            .or_else(|| {
+                run_git(
+                    repo,
+                    &["--literal-pathspecs", "diff", "--cached", "--", path],
+                )
+                .ok()
+            })
+            .filter(|d| !d.trim().is_empty());
+        if let Some(diff) = tracked {
+            out.push_str(&diff);
+            out.push('\n');
+        } else if let Some(workdir) = repo.workdir() {
+            if let Ok(content) = std::fs::read_to_string(workdir.join(path)) {
+                let snippet: Vec<&str> = content.lines().take(40).collect();
+                out.push_str(&format!(
+                    "+++ Added untracked file {}\n{}\n",
+                    path,
+                    snippet.join("\n")
+                ));
+            }
+        }
+    }
+    out
+}
+
+fn chosen_model(model: Option<String>) -> Option<String> {
+    model
+        .map(|m| m.trim().to_string())
+        .filter(|m| !m.is_empty())
+}
+
 pub fn check_ollama_cli_and_daemon() -> (bool, bool, Vec<String>) {
     let mut installed = false;
     let mut running = false;
@@ -184,58 +247,8 @@ pub async fn generate_ai_commit_message_lm_studio(
     let mut actual_diff = diff.unwrap_or_default();
 
     if actual_diff.trim().is_empty() {
-        let diff_result = {
-            let app_state = state.lock().map_err(|e| e.to_string())?;
-            if let Some(repo) = app_state.repo.as_ref() {
-                let mut diff_builder = String::new();
-                if let Some(p_vec) = &paths {
-                    if !p_vec.is_empty() {
-                        for path in p_vec {
-                            let d_head =
-                                run_git(repo, &["diff", "HEAD", "--", path]).unwrap_or_default();
-                            if !d_head.trim().is_empty() {
-                                diff_builder.push_str(&d_head);
-                                diff_builder.push('\n');
-                            } else {
-                                let d_staged = run_git(repo, &["diff", "--cached", "--", path])
-                                    .unwrap_or_default();
-                                if !d_staged.trim().is_empty() {
-                                    diff_builder.push_str(&d_staged);
-                                    diff_builder.push('\n');
-                                } else {
-                                    if let Some(workdir) = repo.workdir() {
-                                        let full_path = workdir.join(path);
-                                        if full_path.exists() && full_path.is_file() {
-                                            if let Ok(content) = std::fs::read_to_string(&full_path)
-                                            {
-                                                let snippet: String = content
-                                                    .lines()
-                                                    .take(40)
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                diff_builder.push_str(&format!(
-                                                    "+++ Added untracked file {}\n{}\n",
-                                                    path, snippet
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                    }
-                } else {
-                    diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                }
-                Some(diff_builder)
-            } else {
-                None
-            }
-        };
-        if let Some(d) = diff_result {
-            actual_diff = d;
+        if let Ok(repo) = current_repo(&state) {
+            actual_diff = collect_ai_diff(&repo, paths.as_deref());
         }
     }
 
@@ -243,13 +256,18 @@ pub async fn generate_ai_commit_message_lm_studio(
         return Err("No diff or changed files found for selected items.".to_string());
     }
 
-    if actual_diff.len() > 6000 {
-        actual_diff.truncate(6000);
-        actual_diff.push_str("\n...[diff truncated for length]");
-    }
+    truncate_diff(&mut actual_diff, 6000, "\n...[diff truncated for length]");
 
-    let raw_model = model.unwrap_or_else(|| "local-model".to_string());
-    let model_name = raw_model.trim().to_string();
+    // "Automatic" means the first model the server offers.
+    let model_name = match chosen_model(model) {
+        Some(m) => m,
+        None => check_lm_studio_status()
+            .await?
+            .models
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "local-model".to_string()),
+    };
 
     let prompt = format!(
         "You are a commit message generator. Output ONLY the commit message line. Nothing else.
@@ -326,58 +344,8 @@ pub async fn generate_ai_commit_message(
     let mut actual_diff = diff.unwrap_or_default();
 
     if actual_diff.trim().is_empty() {
-        let diff_result = {
-            let app_state = state.lock().map_err(|e| e.to_string())?;
-            if let Some(repo) = app_state.repo.as_ref() {
-                let mut diff_builder = String::new();
-                if let Some(p_vec) = &paths {
-                    if !p_vec.is_empty() {
-                        for path in p_vec {
-                            let d_head =
-                                run_git(repo, &["diff", "HEAD", "--", path]).unwrap_or_default();
-                            if !d_head.trim().is_empty() {
-                                diff_builder.push_str(&d_head);
-                                diff_builder.push('\n');
-                            } else {
-                                let d_staged = run_git(repo, &["diff", "--cached", "--", path])
-                                    .unwrap_or_default();
-                                if !d_staged.trim().is_empty() {
-                                    diff_builder.push_str(&d_staged);
-                                    diff_builder.push('\n');
-                                } else {
-                                    if let Some(workdir) = repo.workdir() {
-                                        let full_path = workdir.join(path);
-                                        if full_path.exists() && full_path.is_file() {
-                                            if let Ok(content) = std::fs::read_to_string(&full_path)
-                                            {
-                                                let snippet: String = content
-                                                    .lines()
-                                                    .take(40)
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                diff_builder.push_str(&format!(
-                                                    "+++ Added untracked file {}\n{}\n",
-                                                    path, snippet
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                    }
-                } else {
-                    diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                }
-                Some(diff_builder)
-            } else {
-                None
-            }
-        }; // Mutex dropped here!
-        if let Some(d) = diff_result {
-            actual_diff = d;
+        if let Ok(repo) = current_repo(&state) {
+            actual_diff = collect_ai_diff(&repo, paths.as_deref());
         }
     }
 
@@ -385,12 +353,23 @@ pub async fn generate_ai_commit_message(
         return Err("No diff or changed files found for selected items.".to_string());
     }
 
-    if actual_diff.len() > 6000 {
-        actual_diff.truncate(6000);
-        actual_diff.push_str("\n...[diff truncated for length]");
-    }
+    truncate_diff(&mut actual_diff, 6000, "\n...[diff truncated for length]");
 
-    let raw_model = model.unwrap_or_else(|| "gemma4:12b".to_string());
+    // "Automatic": the recommended model if installed, else any installed one.
+    let raw_model = match chosen_model(model) {
+        Some(m) => m,
+        None => {
+            let info = get_system_info().await?;
+            if info.installed_models.contains(&info.recommended_model) {
+                info.recommended_model
+            } else {
+                info.installed_models
+                    .into_iter()
+                    .next()
+                    .unwrap_or(info.recommended_model)
+            }
+        }
+    };
     let model_name = raw_model
         .split_whitespace()
         .next()
@@ -872,14 +851,14 @@ Diff:
                 let mut result = strip_duplicate_prefixes(cleaned);
                 if result.len() > 72 {
                     let header_end = result.find(':').map(|i| i + 1).unwrap_or(0);
-                    if let Some(last_space) = result[..72].rfind(' ') {
+                    if let Some(last_space) = result[..char_floor(&result, 72)].rfind(' ') {
                         if last_space > header_end {
                             result.truncate(last_space);
                         } else {
-                            result.truncate(72);
+                            result.truncate(char_floor(&result, 72));
                         }
                     } else {
-                        result.truncate(72);
+                        result.truncate(char_floor(&result, 72));
                     }
                 }
                 return Ok(result);
@@ -900,14 +879,14 @@ Diff:
                     let mut result = strip_duplicate_prefixes(cleaned);
                     if result.len() > 72 {
                         let header_end = result.find(':').map(|i| i + 1).unwrap_or(0);
-                        if let Some(last_space) = result[..72].rfind(' ') {
+                        if let Some(last_space) = result[..char_floor(&result, 72)].rfind(' ') {
                             if last_space > header_end {
                                 result.truncate(last_space);
                             } else {
-                                result.truncate(72);
+                                result.truncate(char_floor(&result, 72));
                             }
                         } else {
-                            result.truncate(72);
+                            result.truncate(char_floor(&result, 72));
                         }
                     }
                     return Ok(result);
@@ -992,10 +971,10 @@ Diff:
             let mut result = format!("{}{}", prefix, cleaned);
             result = strip_duplicate_prefixes(result);
             if result.len() > 72 {
-                if let Some(last_space) = result[..72].rfind(' ') {
+                if let Some(last_space) = result[..char_floor(&result, 72)].rfind(' ') {
                     result.truncate(last_space);
                 } else {
-                    result.truncate(72);
+                    result.truncate(char_floor(&result, 72));
                 }
             }
             return Ok(result);
@@ -1028,58 +1007,8 @@ pub async fn generate_ai_commit_message_gemini(
     let mut actual_diff = diff.unwrap_or_default();
 
     if actual_diff.trim().is_empty() {
-        let diff_result = {
-            let app_state = state.lock().map_err(|e| e.to_string())?;
-            if let Some(repo) = app_state.repo.as_ref() {
-                let mut diff_builder = String::new();
-                if let Some(p_vec) = &paths {
-                    if !p_vec.is_empty() {
-                        for path in p_vec {
-                            let d_head =
-                                run_git(repo, &["diff", "HEAD", "--", path]).unwrap_or_default();
-                            if !d_head.trim().is_empty() {
-                                diff_builder.push_str(&d_head);
-                                diff_builder.push('\n');
-                            } else {
-                                let d_staged = run_git(repo, &["diff", "--cached", "--", path])
-                                    .unwrap_or_default();
-                                if !d_staged.trim().is_empty() {
-                                    diff_builder.push_str(&d_staged);
-                                    diff_builder.push('\n');
-                                } else {
-                                    if let Some(workdir) = repo.workdir() {
-                                        let full_path = workdir.join(path);
-                                        if full_path.exists() && full_path.is_file() {
-                                            if let Ok(content) = std::fs::read_to_string(&full_path)
-                                            {
-                                                let snippet: String = content
-                                                    .lines()
-                                                    .take(40)
-                                                    .collect::<Vec<_>>()
-                                                    .join("\n");
-                                                diff_builder.push_str(&format!(
-                                                    "+++ Added untracked file {}\n{}\n",
-                                                    path, snippet
-                                                ));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                    }
-                } else {
-                    diff_builder = run_git(repo, &["diff", "HEAD"]).unwrap_or_default();
-                }
-                Some(diff_builder)
-            } else {
-                None
-            }
-        };
-        if let Some(d) = diff_result {
-            actual_diff = d;
+        if let Ok(repo) = current_repo(&state) {
+            actual_diff = collect_ai_diff(&repo, paths.as_deref());
         }
     }
 
@@ -1087,10 +1016,7 @@ pub async fn generate_ai_commit_message_gemini(
         return Err("No diff or changed files found for selected items.".to_string());
     }
 
-    if actual_diff.len() > 6000 {
-        actual_diff.truncate(6000);
-        actual_diff.push_str("\n...[diff truncated for length]");
-    }
+    truncate_diff(&mut actual_diff, 6000, "\n...[diff truncated for length]");
 
     let gemini_model = model
         .unwrap_or_else(|| "gemini-2.5-flash".to_string())
@@ -1466,14 +1392,14 @@ Diff:
         let truncate_to_72 = |result: &mut String| {
             if result.len() > 72 {
                 let header_end = result.find(':').map(|i| i + 1).unwrap_or(0);
-                if let Some(last_space) = result[..72].rfind(' ') {
+                if let Some(last_space) = result[..char_floor(&result, 72)].rfind(' ') {
                     if last_space > header_end {
                         result.truncate(last_space);
                     } else {
-                        result.truncate(72);
+                        result.truncate(char_floor(&result, 72));
                     }
                 } else {
-                    result.truncate(72);
+                    result.truncate(char_floor(&result, 72));
                 }
             }
         };

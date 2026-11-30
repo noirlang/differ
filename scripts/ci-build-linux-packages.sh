@@ -37,7 +37,7 @@ curl https://sh.rustup.rs -sSf | sh -s -- -y --profile minimal --component rustf
 . "${HOME}/.cargo/env"
 
 npm ci
-for f in src/js/*.js; do node --check "$f"; done
+npm run build:web
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 
@@ -118,11 +118,8 @@ depend = webkit2gtk-4.1
 depend = xdg-utils
 PKGINFO
 
-if [ -d src/js ]; then
-  cp -r src/js "$pkg_root/opt/differ/"
-fi
-if [ -f src/index.html ]; then
-  cp src/index.html "$pkg_root/opt/differ/"
+if [ -d dist-web ]; then
+  cp -r dist-web "$pkg_root/opt/differ/"
 fi
 if [ -d src/assets ]; then
   cp -r src/assets "$pkg_root/opt/differ/"

@@ -2,9 +2,20 @@
 
 use crate::*;
 
+/// Only the path is shared: every command opens its own `Repository`, so a slow
+/// push, fetch or AI request never blocks the other commands.
+#[derive(Default)]
 pub struct AppState {
-    pub repo: Option<Repository>,
     pub repo_path: Option<String>,
+}
+
+pub fn current_repo_path(state: &Mutex<AppState>) -> Result<Option<String>, String> {
+    Ok(state.lock().map_err(|e| e.to_string())?.repo_path.clone())
+}
+
+pub fn current_repo(state: &Mutex<AppState>) -> Result<Repository, String> {
+    let path = current_repo_path(state)?.ok_or("Repository is not open")?;
+    Repository::open(&path).map_err(|e| format!("Repository could not be opened: {}", e))
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -66,13 +77,31 @@ pub struct RepoInfo {
     pub current_branch: String,
     pub github_owner: Option<String>,
     pub github_repo: Option<String>,
-    pub branch_count: usize,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributorStats {
+    pub name: String,
+    pub email: String,
+    pub count: usize,
+    pub latest_timestamp: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryStats {
     pub commit_count: usize,
+    /// The history is longer than what was counted.
+    pub truncated: bool,
+    pub contributors: Vec<ContributorStats>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct WorktreeFile {
     pub path: String,
+    /// Previous path of a renamed file.
+    pub old_path: Option<String>,
     pub status: String,
     pub staged: bool,
     pub unstaged: bool,
@@ -81,6 +110,11 @@ pub struct WorktreeFile {
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct SyncStatus {
+    /// The remote push/fetch act on (the requested one, or the branch's own).
+    pub remote: Option<String>,
+    /// False when nothing was ever fetched from this remote, so it is unknown
+    /// which commits it already has.
+    pub tracking_known: bool,
     pub has_origin: bool,
     pub origin_url: Option<String>,
     pub current_branch: String,
