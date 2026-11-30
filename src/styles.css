@@ -475,9 +475,14 @@ a:hover {
   width: 100%;
   border-radius: var(--nc-r-md);
   border: 1px solid var(--nc-line);
-  background: var(--nc-sunk);
+  /* WebKitGTK draws native selects with the GTK theme (white in dark mode). */
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--nc-sunk)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%23888' stroke-width='2'%3E%3Cpath d='m2 4 4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 9px center;
   color: var(--nc-bright);
-  padding: 0 10px;
+  padding: 0 28px 0 10px;
   font-size: 13px;
   cursor: pointer;
   transition: border-color 0.15s, box-shadow 0.2s;
@@ -487,7 +492,13 @@ a:hover {
   height: 30px;
   border-radius: var(--nc-r-sm);
   font-size: 12.5px;
-  padding: 0 8px;
+  padding: 0 26px 0 8px;
+}
+
+/* Backdrop blur is not reliable in WebKitGTK; floating panels must stay readable without it. */
+.nc-popover,
+.nc-palette {
+  background: color-mix(in oklab, var(--nc-surface) 96%, transparent);
 }
 
 .nc-select:hover {

@@ -17,7 +17,9 @@
 
 ## Video
 
-https://github.com/user-attachments/assets/0b8d5afc-c62e-420d-b321-f82076453d70
+[![Differ v0.0.10](docs/differ.webp)](docs/differ.mp4)
+
+[Watch in full quality (MP4)](docs/differ.mp4)
 
 ## Features
 

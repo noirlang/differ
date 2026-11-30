@@ -465,7 +465,10 @@ export const DetailPane = memo(function DetailPane({
           </div>
         </header>
 
-        <div className="panel-scroll" style={{ padding: '12px 16px 20px', display: 'grid', gap: 12 }}>
+        <div
+          className="panel-scroll"
+          style={{ padding: '12px 16px 20px', display: 'grid', alignContent: 'start', gap: 12 }}
+        >
           {diffToolbarControls}
           {diffLoading ? (
             <SkeletonText lines={8} />
