@@ -1,5 +1,6 @@
-import '@fontsource-variable/bricolage-grotesque';
-import '@fontsource-variable/jetbrains-mono';
+import '@fontsource-variable/geist';
+import '@fontsource-variable/geist-mono';
+import '@fontsource/cal-sans';
 import '@noirlang/components/styles.css';
 import './styles.css';
 import { StrictMode } from 'react';
