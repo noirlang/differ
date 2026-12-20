@@ -1,6 +1,8 @@
 //! Floating Noir glass TopToolbar — 1:1 visual parity with original `TopToolbar.tsx`.
 
-use gpui::{div, prelude::*, px, AnyElement, Context, FontWeight, SharedString, Window};
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, FontWeight, MouseButton, SharedString, Window,
+};
 
 use crate::core::models::AppView;
 use crate::state::app_store::RefreshScopes;
@@ -419,20 +421,44 @@ pub fn render_top_toolbar(
                 .child(right_group),
         );
 
-    let popover_el = match active_popover {
-        Some(ToolbarPopover::Branches) => Some(render_branch_popover(app, cx)),
-        Some(ToolbarPopover::Remotes) => Some(render_remote_popover(app, window, cx)),
-        None => None,
-    };
-
     div()
         .relative()
         .w_full()
         .flex()
         .flex_col()
         .child(bar)
-        .children(popover_el)
         .into_any_element()
+}
+
+/// Renders the active toolbar popover (Branches or Remotes) above the entire workspace
+/// with a click-outside backdrop so sibling panes never occlude it.
+pub fn render_toolbar_popover(
+    app: &mut DifferApp,
+    window: &mut Window,
+    cx: &mut Context<DifferApp>,
+) -> Option<AnyElement> {
+    let active_popover = app.toolbar_popover?;
+    let card = match active_popover {
+        ToolbarPopover::Branches => render_branch_popover(app, cx),
+        ToolbarPopover::Remotes => render_remote_popover(app, window, cx),
+    };
+
+    Some(
+        div()
+            .id("toolbar-popover-backdrop")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _ev, _window, cx| {
+                    this.toolbar_popover = None;
+                    cx.notify();
+                }),
+            )
+            .child(card)
+            .into_any_element(),
+    )
 }
 
 fn render_branch_popover(app: &mut DifferApp, cx: &mut Context<DifferApp>) -> AnyElement {
@@ -587,16 +613,22 @@ fn render_branch_popover(app: &mut DifferApp, cx: &mut Context<DifferApp>) -> An
     }
 
     div()
+        .id("branch-popover-card")
         .absolute()
-        .top(px(68.0))
+        .top(px(64.0))
         .right(px(220.0))
         .w(px(360.0))
-        .max_h(px(440.0))
+        .max_h(px(460.0))
         .p(px(12.0))
         .rounded(px(18.0))
         .bg(theme.surface)
         .border_1()
         .border_color(theme.glass_border)
+        .shadow_lg()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+            cx.stop_propagation();
+        })
         .flex()
         .flex_col()
         .gap(px(8.0))
@@ -762,15 +794,22 @@ fn render_remote_popover(
     }
 
     div()
+        .id("remote-popover-card")
         .absolute()
-        .top(px(68.0))
+        .top(px(64.0))
         .right(px(120.0))
         .w(px(340.0))
+        .max_h(px(460.0))
         .p(px(12.0))
         .rounded(px(18.0))
         .bg(theme.surface)
         .border_1()
         .border_color(theme.glass_border)
+        .shadow_lg()
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_ev, _window, cx| {
+            cx.stop_propagation();
+        })
         .flex()
         .flex_col()
         .gap(px(8.0))

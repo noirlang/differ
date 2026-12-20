@@ -43,6 +43,7 @@ pub fn render_active_modal(
             .id("modal-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -54,6 +55,7 @@ pub fn render_active_modal(
             .child(
                 div()
                     .id("modal-card-wrap")
+                    .occlude()
                     .on_click(|_ev, _window, cx| cx.stop_propagation())
                     .child(card),
             )

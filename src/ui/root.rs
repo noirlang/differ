@@ -25,7 +25,8 @@ use crate::ui::theme::ThemeMode;
 use crate::ui::views::{
     detail_pane::render_detail_pane, github_panels::render_github_panels,
     history_pane::render_history_pane, modals::render_active_modal,
-    sidebar_pane::render_sidebar_pane, top_toolbar::render_top_toolbar,
+    sidebar_pane::render_sidebar_pane,
+    top_toolbar::{render_toolbar_popover, render_top_toolbar},
     welcome_view::render_welcome_view,
 };
 
@@ -1854,6 +1855,7 @@ impl Render for DifferApp {
             row.into_any_element()
         };
 
+        let toolbar_popover = render_toolbar_popover(self, window, cx);
         let modal = render_active_modal(self, window, cx);
         let toasts = self.render_toasts(cx);
 
@@ -1869,6 +1871,7 @@ impl Render for DifferApp {
             .text_color(theme.fg)
             .child(toolbar)
             .child(workspace)
+            .children(toolbar_popover)
             .children(modal)
             .children(toasts)
     }

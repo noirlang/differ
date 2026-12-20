@@ -67,6 +67,7 @@ pub fn render_settings_dialog(
         .id("settings-backdrop")
         .absolute()
         .inset_0()
+        .occlude()
         .flex()
         .items_center()
         .justify_center()
@@ -76,6 +77,7 @@ pub fn render_settings_dialog(
         .child(
             div()
                 .id("settings-card")
+                .occlude()
                 .on_click(|_ev, _window, cx| cx.stop_propagation())
                 .flex()
                 .flex_col()
