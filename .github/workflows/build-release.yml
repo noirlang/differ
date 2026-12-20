@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+    tags:
+      - "v*"
   pull_request:
     branches:
       - main
@@ -12,131 +14,141 @@ on:
 permissions:
   contents: read
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
 jobs:
   metadata:
-    name: Commit metadata
+    name: Release metadata
     runs-on: ubuntu-24.04
     outputs:
-      release_title: ${{ steps.commit.outputs.release_title }}
-      short_sha: ${{ steps.commit.outputs.short_sha }}
-      tag: ${{ steps.commit.outputs.tag }}
+      release_title: ${{ steps.meta.outputs.release_title }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      version: ${{ steps.meta.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Create commit names
-        id: commit
+      - name: Resolve release metadata
+        id: meta
         shell: bash
         run: |
           set -euo pipefail
           short_sha="${GITHUB_SHA:0:12}"
-          echo "release_title=${short_sha}" >> "$GITHUB_OUTPUT"
+          version="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)"/\1/')"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
           echo "short_sha=${short_sha}" >> "$GITHUB_OUTPUT"
-          echo "tag=commit-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+            echo "release_title=Differ ${tag}" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v${version}-dev.${short_sha}" >> "$GITHUB_OUTPUT"
+            echo "release_title=Differ v${version} (${short_sha})" >> "$GITHUB_OUTPUT"
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
 
   quality:
-    name: Tests and static checks
+    name: Static checks and tests
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Install system dependencies
+      - name: Install Linux GPUI dependencies
         run: |
-          sudo sed -i 's/azure\.archive\.ubuntu\.com/archive\.ubuntu\.com/g' /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/apt/apt-mirrors.txt 2>/dev/null || true
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=15
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            libjavascriptcoregtk-4.1-dev \
-            librsvg2-dev \
-            libsoup-3.0-dev \
+            pkg-config \
             libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            patchelf \
-            wget
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
 
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
-
-      - name: Install dependencies
-        run: npm ci
 
       - name: Check formatting
         run: cargo fmt --all -- --check
-        working-directory: src-tauri
 
-      - name: Check UI TypeScript and Vite build
-        run: npm run build:web
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
-      - name: Run Rust tests
+      - name: Run unit & GPUI tests
         run: cargo test --locked
-        working-directory: src-tauri
 
-  linux-packages:
-    name: AppImage, DEB, RPM and Arch
+  linux-build:
+    name: Linux x86_64 (GPUI)
     needs:
       - metadata
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Build in Debian 12
-        shell: bash
+      - name: Install Linux GPUI dependencies
         run: |
-          docker run --rm \
-            -e HOST_UID="$(id -u)" \
-            -e HOST_GID="$(id -g)" \
-            -v "$GITHUB_WORKSPACE:/work" \
-            -w /work \
-            debian:12-slim \
-            bash ./scripts/ci-build-linux-packages.sh
+          sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=15
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            libssl-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
 
-      - name: Stage Linux assets with stable names
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Build Linux release binary
+        run: cargo build --release --locked
+
+      - name: Package Linux archive
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p release-assets
-          cp dist/differ-linux-x64.* release-assets/
+          mkdir -p release-assets stage/differ
+          cp target/release/differ stage/differ/differ
+          cp LICENSE README.md stage/differ/
+          cp src/assets/differ-white.svg stage/differ/differ.svg
+          tar -czf release-assets/differ-linux-x64.tar.gz -C stage differ
           ls -lh release-assets/
 
-      - name: Upload Linux packages
-        uses: actions/upload-artifact@v7
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: linux-packages-${{ needs.metadata.outputs.short_sha }}
+          name: linux-x64-${{ needs.metadata.outputs.short_sha }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 30
 
-  windows-msi:
-    name: Windows GUI and MSI
+  windows-build:
+    name: Windows x86_64 (GPUI)
     needs:
       - metadata
     runs-on: windows-2022
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
+        uses: actions/checkout@v4
 
       - name: Install Rust
         shell: pwsh
@@ -144,155 +156,92 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Run Windows tests
-        run: cargo test --locked
-        working-directory: src-tauri
-
-      - name: Build Windows GUI
-        env:
-          RUSTFLAGS: -C target-feature=+crt-static
+      - name: Build Windows release binary
         run: cargo build --release --locked
-        working-directory: src-tauri
 
-      - name: Verify GUI subsystem and static runtime
-        shell: pwsh
-        working-directory: src-tauri
-        run: |
-          $VsWhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $VsPath = & $VsWhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $VcVars = Join-Path $VsPath "VC\Auxiliary\Build\vcvars64.bat"
-          cmd /c "`"$VcVars`" && dumpbin /HEADERS target\release\differ.exe > headers.txt && dumpbin /DEPENDENTS target\release\differ.exe > dependents.txt"
-          if ($LASTEXITCODE -ne 0) { throw "dumpbin verification failed" }
-          $Headers = Get-Content headers.txt -Raw
-          $Dependencies = Get-Content dependents.txt -Raw
-          Write-Host $Headers
-          Write-Host $Dependencies
-          if ($Headers -notmatch 'subsystem \(Windows GUI\)') {
-            throw "differ.exe was not linked as a Windows GUI application"
-          }
-          if ($Dependencies -match 'VCRUNTIME|MSVCP') {
-            throw "differ.exe still depends on the external Visual C++ runtime"
-          }
-
-      - name: Install WiX Toolset 3.14
+      - name: Package Windows archive
         shell: pwsh
         run: |
-          $Archive = Join-Path $env:RUNNER_TEMP "wix314-binaries.zip"
-          $WixDir = Join-Path $env:RUNNER_TEMP "wix314"
-          Invoke-WebRequest `
-            -Uri "https://github.com/wixtoolset/wix3/releases/download/wix3141rtm/wix314-binaries.zip" `
-            -OutFile $Archive
-          Expand-Archive $Archive -DestinationPath $WixDir -Force
-          $WixDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          New-Item -ItemType Directory -Force -Path release-assets, stage\differ | Out-Null
+          Copy-Item target\release\differ.exe stage\differ\differ.exe
+          Copy-Item LICENSE, README.md stage\differ\
+          Compress-Archive -Path stage\differ\* -DestinationPath release-assets\differ-windows-x64.zip -Force
+          Get-ChildItem release-assets\
 
-      - name: Build MSI
-        shell: pwsh
-        run: ./scripts/build-windows-msi.ps1
-
-      - name: Stage Windows asset with stable name
-        shell: pwsh
-        run: |
-          New-Item release-assets -ItemType Directory -Force | Out-Null
-          Copy-Item dist\differ-windows-x64.msi release-assets\
-
-      - name: Upload Windows MSI
-        uses: actions/upload-artifact@v7
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: windows-msi-${{ needs.metadata.outputs.short_sha }}
+          name: windows-x64-${{ needs.metadata.outputs.short_sha }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 30
 
   release:
-    name: Publish commit prerelease
+    name: Publish GitHub Release
     if: github.event_name == 'push'
     needs:
       - metadata
-      - linux-packages
-      - windows-msi
+      - quality
+      - linux-build
+      - windows-build
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-    env:
-      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Install Tauri CLI
-        run: npm ci
-
-      - name: Download packages
-        uses: actions/download-artifact@v5
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
 
-      # In-app updates: sign the AppImage and MSI and publish latest.json.
-      # Skipped (with a warning) when the signing key secret is not configured.
-      - name: Sign updater bundles and write latest.json
+      - name: Generate checksums
         shell: bash
         run: |
           set -euo pipefail
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY}" ]; then
-            echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set; in-app updates will not be published."
-            exit 0
-          fi
-          scripts/make-updater-manifest.sh release-assets "$(git log -1 --format=%s)"
-          ls -lh release-assets/
+          (cd release-assets && sha256sum * > SHA256SUMS.txt)
+          cat release-assets/SHA256SUMS.txt
 
-      # Lets the bundles be signed offline (minisign signs the BLAKE2b hash).
-      - name: Print checksums
-        run: b2sum release-assets/*
-
-      - name: Create release notes
+      - name: Build release notes
         env:
           RELEASE_TITLE: ${{ needs.metadata.outputs.release_title }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+          IS_PRE: ${{ needs.metadata.outputs.is_prerelease }}
         shell: bash
         run: |
           set -euo pipefail
           cat > release-notes.md <<EOF
-          Automated development release for **${RELEASE_TITLE}**.
+          # ${RELEASE_TITLE}
 
-          Built from \`${GITHUB_SHA}\` on \`${GITHUB_REF_NAME}\`.
+          Native Rust + Zed GPUI desktop build (\`v${VERSION}\`, commit \`${GITHUB_SHA}\`).
 
-          Packages:
-          - Linux AppImage
-          - Debian/Ubuntu DEB
-          - Fedora/RHEL RPM
-          - Arch Linux package
-          - Windows x64 MSI
-
-          This is a prerelease generated from a development commit.
+          ### Assets
+          - **Linux (x86_64):** \`differ-linux-x64.tar.gz\` (Wayland & X11 + wgpu)
+          - **Windows (x86_64):** \`differ-windows-x64.zip\`
+          - **Checksums:** \`SHA256SUMS.txt\`
           EOF
-          if [ -f release-assets/latest.json ]; then
-            echo "AppImage and MSI are signed for in-app updates (latest.json)." >> release-notes.md
-          fi
 
-      - name: Create or update commit release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.metadata.outputs.tag }}
           RELEASE_TITLE: ${{ needs.metadata.outputs.release_title }}
+          IS_PRE: ${{ needs.metadata.outputs.is_prerelease }}
         shell: bash
         run: |
           set -euo pipefail
+          PRE_FLAG=""
+          if [ "${IS_PRE}" = "true" ]; then
+            PRE_FLAG="--prerelease"
+          fi
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TITLE" \
               --notes-file release-notes.md \
-              --prerelease
+              $PRE_FLAG
             gh release upload "$RELEASE_TAG" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --clobber
@@ -302,5 +251,5 @@ jobs:
               --target "$GITHUB_SHA" \
               --title "$RELEASE_TITLE" \
               --notes-file release-notes.md \
-              --prerelease
+              $PRE_FLAG
           fi

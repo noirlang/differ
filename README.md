@@ -36,13 +36,16 @@
 
 ## Download Links
 
-| Platform / Distro | Package File | Direct Download |
+| Platform | Package File | Direct Download |
 | --- | --- | --- |
-| Linux AppImage | `differ-linux-x64.AppImage` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-linux-x64.AppImage) |
-| Debian / Ubuntu | `differ-linux-x64.deb` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-linux-x64.deb) |
-| Arch Linux | `differ-linux-x64.pkg.tar.zst` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-linux-x64.pkg.tar.zst) |
-| RPM Linux | `differ-linux-x64.rpm` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-linux-x64.rpm) |
-| Windows | `differ-windows-x64.msi` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-windows-x64.msi) |
+| Linux (x86_64, Wayland & X11) | `differ-linux-x64.tar.gz` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-linux-x64.tar.gz) |
+| Windows (x86_64) | `differ-windows-x64.zip` | [Download](https://github.com/noirlang/differ/releases/latest/download/differ-windows-x64.zip) |
+
+## Build from Source (Pure Rust + Zed GPUI)
+
+```bash
+cargo run --release
+```
 
 All Releases: [GitHub Releases](https://github.com/noirlang/differ/releases/latest)
 
