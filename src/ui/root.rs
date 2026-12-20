@@ -169,6 +169,30 @@ impl Focusable for DifferApp {
 impl DifferApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = cx.new(AppStore::new);
+        if let Ok(theme_env) = std::env::var("DIFFER_THEME") {
+            let mode = match theme_env.to_ascii_lowercase().as_str() {
+                "dark" => Some(ThemeMode::Dark),
+                "light" => Some(ThemeMode::Light),
+                _ => None,
+            };
+            if let Some(mode) = mode {
+                store.update(cx, |s, _| {
+                    s.prefs.theme_mode = mode;
+                    s.theme = crate::ui::theme::Theme::from_mode(mode);
+                });
+            }
+        }
+        if let Some(arg_path) = std::env::args().nth(1) {
+            let candidate = std::path::PathBuf::from(&arg_path);
+            let resolved = candidate
+                .canonicalize()
+                .unwrap_or(candidate)
+                .to_string_lossy()
+                .to_string();
+            store.update(cx, |s, cx| {
+                s.open_repo_at_path(resolved, false, cx);
+            });
+        }
         let scale = store.read(cx).prefs.settings.ui_scale;
         window.set_rem_size(px(16.0 * scale));
 
