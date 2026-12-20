@@ -14,49 +14,57 @@ concurrency:
 
 jobs:
   build:
-    name: Build check
+    name: Format, Clippy, Tests & Build
     runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
       - name: Set up Rust
         run: |
-          rustup toolchain install stable --profile minimal
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy
           rustup default stable
 
-      - name: Install Linux build dependencies
+      - name: Install Linux GPUI build dependencies
         run: |
-          sudo sed -i 's/azure\.archive\.ubuntu\.com/archive\.ubuntu\.com/g' /etc/apt/sources.list /etc/apt/sources.list.d/* /etc/apt/apt-mirrors.txt 2>/dev/null || true
           sudo DEBIAN_FRONTEND=noninteractive apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=15
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             build-essential \
-            curl \
-            file \
-            libayatana-appindicator3-dev \
-            libgtk-3-dev \
-            librsvg2-dev \
-            libsoup-3.0-dev \
+            pkg-config \
             libssl-dev \
-            libwebkit2gtk-4.1-dev \
-            patchelf \
-            wget
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libxcb1-dev \
+            libx11-dev \
+            libx11-xcb-dev \
+            libvulkan-dev \
+            libasound2-dev
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Cache Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
 
-      - name: Check TypeScript and build frontend
-        run: npm run build:web
+      - name: Check formatting
+        run: cargo fmt --all -- --check
 
-      - name: Check Rust backend
-        run: cargo check --manifest-path src-tauri/Cargo.toml --locked
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
-      - name: Build Tauri app
-        run: npm run tauri -- build --ci --no-bundle
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build GPUI binary
+        run: cargo build --release --locked
