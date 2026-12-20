@@ -23,8 +23,10 @@ use crate::state::composer::with_co_authors;
 use crate::ui::components::text_input::{TextInput, TextInputEvent};
 use crate::ui::theme::ThemeMode;
 use crate::ui::views::{
-    detail_pane::render_detail_pane, github_panels::render_github_panels,
-    history_pane::render_history_pane, modals::render_active_modal,
+    detail_pane::render_detail_pane,
+    github_panels::render_github_panels,
+    history_pane::render_history_pane,
+    modals::render_active_modal,
     sidebar_pane::render_sidebar_pane,
     top_toolbar::{render_toolbar_popover, render_top_toolbar},
     welcome_view::render_welcome_view,

@@ -223,7 +223,9 @@ pub fn select_platform_asset<'a>(
         match target_os {
             "linux" => lower.contains("linux") && lower.ends_with(".tar.gz"),
             "windows" => lower.contains("windows") && lower.ends_with(".zip"),
-            "macos" => (lower.contains("macos") || lower.contains("darwin")) && lower.ends_with(".tar.gz"),
+            "macos" => {
+                (lower.contains("macos") || lower.contains("darwin")) && lower.ends_with(".tar.gz")
+            }
             _ => false,
         }
     })
@@ -418,7 +420,11 @@ where
 
     on_progress(UpdateProgress {
         downloaded: 0,
-        total: if asset.size > 0 { Some(asset.size) } else { None },
+        total: if asset.size > 0 {
+            Some(asset.size)
+        } else {
+            None
+        },
     });
 
     let dl_out = Command::new("curl")
@@ -565,7 +571,10 @@ mod tests {
         std::fs::write(&target, b"old-binary").unwrap();
         replace_executable_atomic(&extracted, &target).unwrap();
 
-        assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh\necho v0.0.13\n");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"#!/bin/sh\necho v0.0.13\n"
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 }
