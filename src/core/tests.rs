@@ -481,7 +481,7 @@ fn worktree_diff_includes_modified_and_untracked_files() {
 #[test]
 fn updater_config_is_valid() {
     assert!(!UPDATER_PUBKEY_B64.is_empty());
-    assert!(UPDATER_MANIFEST_URL.ends_with("/releases/latest/download/latest.json"));
+    assert!(GITHUB_LATEST_RELEASE_API.ends_with("/releases/latest"));
 }
 
 /// A repository with one commit in a fresh temp dir.
